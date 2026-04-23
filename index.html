@@ -1,0 +1,271 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Horaires HP/HC - Marseille</title>
+    
+    <!-- Tailwind CSS pour le style -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    
+    <!-- Leaflet CSS -->
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    
+    <style>
+        .leaflet-container { background-color: transparent !important; }
+        .leaflet-grab { cursor: default; }
+        .leaflet-interactive { cursor: pointer; }
+
+        /* Supprimer le cadre de focus (outline) ajouté par le navigateur au clic */
+        path.leaflet-interactive:focus,
+        .leaflet-container:focus {
+            outline: none !important;
+        }
+
+        /* Infobulle Leaflet */
+        .leaflet-tooltip.custom-tooltip {
+            background-color: #ffffff;
+            color: #5A52FF;
+            border: 1px solid #E5E7EB;
+            border-radius: 0.5rem;
+            padding: 0.25rem 0.75rem;
+            font-size: 0.75rem;
+            font-weight: 700;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1);
+        }
+
+        /* Numéros d'arrondissements sur la carte */
+        .arrondissement-label {
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            pointer-events: none;
+        }
+        .arrondissement-label div {
+            background-color: rgba(255, 255, 255, 0.75);
+            color: #5A52FF;
+            font-size: 0.875rem;
+            font-weight: 700;
+            border-radius: 50%;
+            width: 28px;
+            height: 28px;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            box-shadow: 0 1px 3px rgba(0,0,0,0.1);
+        }
+    </style>
+</head>
+<body class="bg-white min-h-screen font-sans text-gray-800 flex items-center justify-center">
+
+    <div class="w-full max-w-[1300px] mx-auto p-4 md:p-6 lg:p-8 grid grid-cols-1 lg:grid-cols-12 gap-8 lg:gap-10 items-start">
+        
+        <!-- COLONNE GAUCHE (Carte) -->
+        <div class="lg:col-span-5 relative w-full h-[500px] lg:h-[750px] lg:sticky lg:top-8 bg-[#f8f9fa] rounded-2xl overflow-hidden border border-gray-100 shadow-inner">
+            <!-- Loader -->
+            <div id="loader" class="absolute inset-0 flex flex-col items-center justify-center bg-white z-[2000] transition-opacity duration-300">
+                <div class="animate-spin rounded-full h-10 w-10 border-4 border-[#5A52FF] border-t-transparent mb-4"></div>
+            </div>
+            <!-- Message d'erreur -->
+            <div id="error-message" class="hidden absolute top-4 left-4 right-4 bg-red-100 text-red-700 px-4 py-3 rounded-lg z-[2000] text-sm text-center">
+                Impossible de charger la carte.
+            </div>
+            <!-- Container Leaflet -->
+            <div id="map" class="absolute inset-0 z-0"></div>
+        </div>
+
+        <!-- COLONNE DROITE (Infos + CTA style capture) -->
+        <div class="lg:col-span-7 flex justify-center w-full">
+            
+            <!-- Encadré Dynamique -->
+            <div id="info-panel" class="w-full transition-all duration-300 opacity-100">
+                
+                <!-- État par défaut avant clic -->
+                <div class="h-full flex flex-col items-center justify-center text-center p-12 bg-gray-50 rounded-2xl border border-gray-100 border-dashed mt-10 lg:mt-32">
+                    <div class="text-4xl mb-4">👆</div>
+                    <h2 class="text-xl font-bold text-gray-900 mb-2">Sélectionnez un arrondissement</h2>
+                    <p class="text-gray-500 max-w-sm">Cliquez sur la carte de Marseille pour découvrir les plages d'Heures Creuses de votre secteur.</p>
+                </div>
+
+            </div>
+        </div>
+    </div>
+
+    <!-- Script de la Carte Leaflet -->
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <script>
+        // Configuration des plages (issues de la capture d'écran)
+        const plagesEnedis = [
+            { id: 1, range: "2H00 - 7H00 + 13H00-16H00", duration: "soit 5h + 3h d'heures creuses" },
+            { id: 2, range: "23H00 - 7H00", duration: "soit 8h d'heures creuses" },
+            { id: 3, range: "2H00 - 7H00 + 14H00-17H00", duration: "soit 5h + 3h d'heures creuses" },
+            { id: 4, range: "22H30 - 6H30", duration: "soit 8h d'heures creuses" }
+        ];
+
+        document.addEventListener('DOMContentLoaded', () => {
+            const map = L.map('map', {
+                zoomControl: false,
+                dragging: false,
+                scrollWheelZoom: false,
+                doubleClickZoom: false,
+                boxZoom: false,
+                keyboard: false,
+                touchZoom: false
+            }).setView([43.2965, 5.3698], 12);
+
+            const primary500 = '#6366F1'; // Violet/Indigo de la maquette
+            const primary200 = '#E0E7FF'; 
+
+            const defaultStyle = { color: '#ffffff', weight: 2, opacity: 1, fillColor: primary200, fillOpacity: 0.9 };
+            const hoverStyle = { color: primary500, weight: 2, opacity: 1, fillColor: '#C7D2FE', fillOpacity: 0.9 };
+            const selectedStyle = { color: primary500, weight: 2, opacity: 1, fillColor: primary500, fillOpacity: 1 }; // Le contour prend la même couleur que le fond
+
+            let geojsonLayer;
+            let selectedLayer = null;
+
+            function highlightFeature(e) {
+                const layer = e.target;
+                if (layer !== selectedLayer) {
+                    layer.setStyle(hoverStyle);
+                    if (!L.Browser.ie && !L.Browser.opera && !L.Browser.edge) layer.bringToFront();
+                }
+            }
+
+            function resetHighlight(e) {
+                const layer = e.target;
+                if (layer !== selectedLayer) geojsonLayer.resetStyle(layer);
+            }
+
+            function selectFeature(e) {
+                const layer = e.target;
+                const props = layer.feature.properties;
+
+                if (selectedLayer) geojsonLayer.resetStyle(selectedLayer);
+                
+                selectedLayer = layer;
+                layer.setStyle(selectedStyle);
+                if (!L.Browser.ie && !L.Browser.opera && !L.Browser.edge) layer.bringToFront();
+
+                if (props && props.nom) {
+                    const match = props.nom.match(/\d+/);
+                    if (match) updateInfoPanel(match[0]);
+                }
+            }
+
+            // Mise à jour du panneau latéral avec le contenu exact des maquettes
+            function updateInfoPanel(arrondissementNum) {
+                const panel = document.getElementById('info-panel');
+                const suffixe = arrondissementNum === "1" ? "er" : "e";
+                const codePostal = `130${arrondissementNum.padStart(2, '0')}`;
+
+                panel.style.opacity = '0';
+                
+                // Génération des blocs de plages
+                const plagesHtml = plagesEnedis.map(p => `
+                    <div class="mb-4">
+                        <div class="text-[15px] text-gray-800 mb-1.5 flex items-center gap-2">
+                            🏠 Plage ${p.id}
+                        </div>
+                        <div class="border border-gray-200 rounded-xl p-4 flex flex-col sm:flex-row sm:justify-between sm:items-center bg-white shadow-sm">
+                            <span class="font-bold text-gray-900 text-[15px]">${p.range}</span>
+                            <span class="text-[#6366F1] text-[15px] mt-1 sm:mt-0">${p.duration}</span>
+                        </div>
+                    </div>
+                `).join('');
+
+                setTimeout(() => {
+                    panel.innerHTML = `
+                        <!-- Titre Principal -->
+                        <div class="mb-6">
+                            <h2 class="text-xl md:text-[22px] font-bold text-gray-900 flex items-center gap-2 tracking-tight">
+                                📍 Profitez de vos heures creuses à Marseille ${arrondissementNum}${suffixe} Arrondissement (${codePostal})
+                            </h2>
+                            <p class="text-[15px] text-gray-800 mt-3 flex items-center gap-1.5">
+                                Heures creuses d'électricité disponibles dans votre secteur: 
+                                <svg xmlns="http://www.w3.org/2000/svg" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" class="text-gray-600"><circle cx="12" cy="12" r="10"></circle><path d="M12 16v-4"></path><path d="M12 8h.01"></path></svg>
+                            </p>
+                        </div>
+
+                        <!-- Liste des Plages -->
+                        <div class="mb-6">
+                            ${plagesHtml}
+                        </div>
+
+                        <!-- Encart Astuce -->
+                        <div class="bg-[#FFF9F0] border-l-[4px] border-[#FFD8A8] p-5 rounded-r-xl mb-8">
+                            <p class="text-[15px] text-gray-900 leading-relaxed">
+                                👉 <strong>Astuce :</strong> utilisez vos équipements énergivores en heures creuses (chauffage électrique, machine à laver, recharge de votre véhicule électrique, etc.) pour réduire vos factures.
+                            </p>
+                        </div>
+
+                        <!-- CTA et Éléments de réassurance (Deuxième capture) -->
+                        <div class="bg-gradient-to-b from-blue-50/30 to-white rounded-2xl p-6 border border-gray-100 shadow-sm">
+                            <div class="flex flex-col sm:flex-row gap-4 mb-5">
+                                <!-- Bouton Primaire -->
+                                <a href="tel:0974312717" class="flex-1 bg-[#6366F1] hover:bg-[#5356D1] text-white flex justify-center items-center gap-2 py-3.5 px-4 rounded-xl font-bold text-[16px] transition-colors shadow-sm">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path></svg>
+                                    09 74 31 27 17
+                                </a>
+                                
+                                <!-- Bouton Secondaire -->
+                                <button class="flex-1 border-2 border-[#6366F1] text-[#6366F1] bg-white hover:bg-indigo-50 flex justify-center items-center gap-2 py-3.5 px-4 rounded-xl font-bold text-[16px] transition-colors">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path><polyline points="16 2 16 8 22 8"></polyline><line x1="22" y1="2" x2="16" y2="8"></line></svg>
+                                    Être rappelé immédiatement
+                                </button>
+                            </div>
+                            
+                            <!-- Badges de réassurance -->
+                            <div class="flex flex-wrap justify-between items-center text-[14px] px-1 gap-y-3">
+                                <span class="flex items-center gap-1.5 text-[#10B981] font-semibold">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"></path><polyline points="9 12 11 14 15 10"></polyline></svg>
+                                    Appel et service 100% gratuit
+                                </span>
+                                <span class="flex items-center gap-1.5 text-[#6366F1] font-semibold">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M17 21v-2a4 4 0 0 0-4-4H5a4 4 0 0 0-4 4v2"></path><circle cx="9" cy="7" r="4"></circle><path d="M23 21v-2a4 4 0 0 0-3-3.87"></path><path d="M16 3.13a4 4 0 0 1 0 7.75"></path></svg>
+                                    Experts énergie
+                                </span>
+                                <span class="flex items-center gap-1.5 text-gray-800 font-semibold">
+                                    <svg xmlns="http://www.w3.org/2000/svg" width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M3 3l7.07 16.97 2.51-7.39 7.39-2.51L3 3z"></path><path d="M13 13l6 6"></path></svg>
+                                    Sans engagement
+                                </span>
+                            </div>
+                        </div>
+                    `;
+                    panel.style.opacity = '1';
+                }, 150);
+            }
+
+            function onEachFeature(feature, layer) {
+                layer.on({ mouseover: highlightFeature, mouseout: resetHighlight, click: selectFeature });
+                if (feature.properties && feature.properties.nom) {
+                    layer.bindTooltip(feature.properties.nom, { sticky: true, direction: 'auto', className: 'custom-tooltip' });
+                }
+            }
+
+            // Récupération des données API Marseille (Code INSEE 13055)
+            fetch('https://geo.api.gouv.fr/communes?codeParent=13055&type=arrondissement-municipal&format=geojson&geometry=contour')
+                .then(r => { if (!r.ok) throw new Error(); return r.json(); })
+                .then(data => {
+                    document.getElementById('loader').classList.add('hidden');
+                    geojsonLayer = L.geoJSON(data, { style: defaultStyle, onEachFeature: onEachFeature }).addTo(map);
+
+                    geojsonLayer.eachLayer(layer => {
+                        if (layer.feature.properties && layer.feature.properties.nom) {
+                            const match = layer.feature.properties.nom.match(/\d+/);
+                            if (match) {
+                                const center = layer.getBounds().getCenter();
+                                const textIcon = L.divIcon({ className: 'arrondissement-label', html: `<div>${match[0]}</div>`, iconSize: [28, 28], iconAnchor: [14, 14] });
+                                L.marker(center, {icon: textIcon, interactive: false}).addTo(map);
+                            }
+                        }
+                    });
+                    map.fitBounds(geojsonLayer.getBounds(), { padding: [10, 10] });
+                })
+                .catch(() => {
+                    document.getElementById('loader').classList.add('hidden');
+                    document.getElementById('error-message').classList.remove('hidden');
+                });
+        });
+    </script>
+</body>
+</html>
